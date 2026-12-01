@@ -1,0 +1,549 @@
+import { createServer } from "node:http";
+import { createReadStream, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { timingSafeEqual } from "node:crypto";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
+
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+const DATA_DIR = process.env.DATA_DIR || path.join(ROOT, ".data");
+const DATABASE_PATH = path.join(DATA_DIR, "sahara.sqlite");
+const PORT = Number(process.env.PORT || 3000);
+const HOST = process.env.HOST || "0.0.0.0";
+const GEOCODER_URL = "https://nominatim.openstreetmap.org/search";
+const PUBLIC_NOMINATIM = process.env.NOMINATIM_URL || GEOCODER_URL;
+const USER_AGENT = `RakshaConnect/1.0 (${process.env.NOMINATIM_CONTACT || "contact not configured"})`;
+const CACHE_TTL_MS = 15 * 60 * 1000;
+const MAX_CACHE_ENTRIES = 500;
+const MAX_BODY_BYTES = 16 * 1024;
+const ALLOWED_CATEGORIES = new Set([
+  "emergency",
+  "health",
+  "women",
+  "child",
+  "cyber",
+  "senior",
+  "travel",
+  "utility",
+]);
+const PUBLIC_FILES = new Map([
+  ["/", ["index.html", "text/html; charset=utf-8"]],
+  ["/index.html", ["index.html", "text/html; charset=utf-8"]],
+  ["/styles.css", ["styles.css", "text/css; charset=utf-8"]],
+  ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
+]);
+const requestWindows = new Map();
+const responseCache = new Map();
+
+mkdirSync(DATA_DIR, { recursive: true });
+
+const database = new DatabaseSync(DATABASE_PATH);
+database.exec(`
+  PRAGMA journal_mode = WAL;
+  PRAGMA foreign_keys = ON;
+  CREATE TABLE IF NOT EXISTS app_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS helplines (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    number TEXT NOT NULL,
+    category TEXT NOT NULL,
+    category_label TEXT NOT NULL,
+    availability TEXT NOT NULL,
+    coverage TEXT NOT NULL,
+    icon TEXT NOT NULL,
+    source TEXT NOT NULL,
+    source_url TEXT NOT NULL,
+    keywords TEXT NOT NULL DEFAULT '',
+    verified INTEGER NOT NULL DEFAULT 0 CHECK (verified IN (0, 1)),
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE INDEX IF NOT EXISTS helplines_category_idx ON helplines(category);
+`);
+
+function stableSeedId(item) {
+  const phone = item.number.replace(/\D/g, "");
+  const name = item.name.toLocaleLowerCase("en").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  return `${name}-${phone}`.slice(0, 120);
+}
+
+function validateHelpline(item) {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return "JSON object required.";
+  if (typeof item.name !== "string" || item.name.trim().length < 2 || item.name.length > 120) return "name must be 2–120 characters.";
+  if (typeof item.number !== "string" || !/^[+\d][\d\s*#,;().-]{1,30}$/.test(item.number)) return "number must be a dialable phone number.";
+  if (!ALLOWED_CATEGORIES.has(item.category)) return "category is not supported.";
+  for (const field of ["categoryLabel", "availability", "coverage", "icon", "source"]) {
+    if (typeof item[field] !== "string" || item[field].trim().length === 0 || item[field].length > 240) {
+      return `${field} is required and must be at most 240 characters.`;
+    }
+  }
+  try {
+    const sourceUrl = new URL(item.sourceUrl);
+    if (sourceUrl.protocol !== "https:") return "sourceUrl must use HTTPS.";
+  } catch {
+    return "sourceUrl must be a valid HTTPS URL.";
+  }
+  if (item.keywords !== undefined && (typeof item.keywords !== "string" || item.keywords.length > 1000)) {
+    return "keywords must be a string of at most 1000 characters.";
+  }
+  if (item.verified !== undefined && typeof item.verified !== "boolean") return "verified must be a boolean.";
+  return null;
+}
+
+function saveHelpline(item, id) {
+  const validationError = validateHelpline(item);
+  if (validationError) return validationError;
+
+  database.prepare(`
+    INSERT INTO helplines (
+      id, name, number, category, category_label, availability, coverage, icon,
+      source, source_url, keywords, verified, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+    ON CONFLICT(id) DO UPDATE SET
+      name = excluded.name,
+      number = excluded.number,
+      category = excluded.category,
+      category_label = excluded.category_label,
+      availability = excluded.availability,
+      coverage = excluded.coverage,
+      icon = excluded.icon,
+      source = excluded.source,
+      source_url = excluded.source_url,
+      keywords = excluded.keywords,
+      verified = excluded.verified,
+      updated_at = CURRENT_TIMESTAMP
+  `).run(
+    id,
+    item.name.trim(),
+    item.number.trim(),
+    item.category,
+    item.categoryLabel.trim(),
+    item.availability.trim(),
+    item.coverage.trim(),
+    item.icon.trim(),
+    item.source.trim(),
+    item.sourceUrl,
+    item.keywords || "",
+    item.verified ? 1 : 0,
+  );
+  return null;
+}
+
+function seedHelplines() {
+  const seedVersion = database.prepare("SELECT value FROM app_meta WHERE key = 'helpline_seed_version'").get();
+  if (seedVersion?.value === "2") return;
+
+  const helplines = JSON.parse(readFileSyncSeed());
+  database.exec("BEGIN IMMEDIATE");
+  try {
+    helplines.forEach((item) => {
+      const existing = database.prepare(
+        "SELECT id FROM helplines WHERE number = ? AND category = ? ORDER BY updated_at DESC LIMIT 1",
+      ).get(item.number, item.category);
+      const error = saveHelpline(item, existing?.id || stableSeedId(item));
+      if (error) throw new Error(`Invalid helpline seed "${item.name}": ${error}`);
+    });
+    database.prepare(`
+      INSERT INTO app_meta (key, value) VALUES ('helpline_seed_version', '2')
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    `).run();
+    database.exec("COMMIT");
+  } catch (error) {
+    database.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+function readFileSyncSeed() {
+  const seedPath = path.join(ROOT, "data", "helplines.json");
+  if (!existsSync(seedPath)) throw new Error("Missing required seed file: data/helplines.json");
+  return readFileSync(seedPath);
+}
+
+seedHelplines();
+if (!process.env.NOMINATIM_CONTACT) {
+  console.warn("Set NOMINATIM_CONTACT to an operator contact before deploying.");
+}
+
+function helplineFromRow(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    number: row.number,
+    category: row.category,
+    categoryLabel: row.category_label,
+    availability: row.availability,
+    coverage: row.coverage,
+    icon: row.icon,
+    source: row.source,
+    sourceUrl: row.source_url,
+    keywords: row.keywords,
+    verified: Boolean(row.verified),
+    updatedAt: row.updated_at,
+  };
+}
+
+function sendJson(response, statusCode, payload, headers = {}) {
+  const body = JSON.stringify(payload);
+  response.writeHead(statusCode, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    "Content-Length": Buffer.byteLength(body),
+    ...headers,
+  });
+  response.end(body);
+}
+
+function sendError(response, statusCode, message) {
+  sendJson(response, statusCode, { error: message });
+}
+
+function applySecurityHeaders(response) {
+  response.setHeader("X-Content-Type-Options", "nosniff");
+  response.setHeader("X-Frame-Options", "DENY");
+  response.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  response.setHeader("Permissions-Policy", "geolocation=(self)");
+  response.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+  response.setHeader(
+    "Content-Security-Policy",
+    "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+  );
+}
+
+function clientAddress(request) {
+  if (process.env.TRUST_PROXY === "1") {
+    const forwardedFor = request.headers["x-forwarded-for"];
+    if (typeof forwardedFor === "string" && forwardedFor.length <= 512) {
+      return forwardedFor.split(",")[0].trim() || "unknown";
+    }
+  }
+  return request.socket.remoteAddress || "unknown";
+}
+
+function enforceRequestRate(request, response) {
+  const now = Date.now();
+  const address = clientAddress(request);
+  let window = requestWindows.get(address);
+  if (!window || window.expiresAt <= now) {
+    window = { count: 0, expiresAt: now + 60_000 };
+    requestWindows.set(address, window);
+  }
+  window.count += 1;
+  if (requestWindows.size > 2000) {
+    for (const [key, value] of requestWindows) {
+      if (value.expiresAt <= now) requestWindows.delete(key);
+    }
+  }
+  if (window.count <= 120) return true;
+  sendError(response, 429, "Too many requests. Please retry in a minute.");
+  return false;
+}
+
+function cached(key) {
+  const entry = responseCache.get(key);
+  if (!entry || entry.expiresAt <= Date.now()) {
+    responseCache.delete(key);
+    return undefined;
+  }
+  responseCache.delete(key);
+  responseCache.set(key, entry);
+  return entry.value;
+}
+
+function cache(key, value, ttlMs = CACHE_TTL_MS) {
+  responseCache.delete(key);
+  responseCache.set(key, { value, expiresAt: Date.now() + ttlMs });
+  if (responseCache.size > MAX_CACHE_ENTRIES) {
+    responseCache.delete(responseCache.keys().next().value);
+  }
+}
+
+let upstreamQueue = Promise.resolve();
+let lastUpstreamRequestAt = 0;
+
+function withNominatimRateLimit(url) {
+  const request = upstreamQueue.then(async () => {
+    const delay = Math.max(0, 1100 - (Date.now() - lastUpstreamRequestAt));
+    if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+    lastUpstreamRequestAt = Date.now();
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 12_000);
+    try {
+      const response = await fetch(url, {
+        headers: {
+          Accept: "application/json",
+          "User-Agent": USER_AGENT,
+        },
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error(`Map provider returned ${response.status}.`);
+      return await response.json();
+    } finally {
+      clearTimeout(timeout);
+    }
+  });
+  upstreamQueue = request.catch(() => undefined);
+  return request;
+}
+
+function boundedText(value, maxLength) {
+  return typeof value === "string" ? value.trim().slice(0, maxLength) : "";
+}
+
+function validCoordinates(url) {
+  const lat = Number(url.searchParams.get("lat"));
+  const lon = Number(url.searchParams.get("lon"));
+  if (!Number.isFinite(lat) || lat < -90 || lat > 90) return null;
+  if (!Number.isFinite(lon) || lon < -180 || lon > 180) return null;
+  return { lat, lon };
+}
+
+function distanceKm(start, end) {
+  const radians = (degrees) => degrees * Math.PI / 180;
+  const latDelta = radians(end.lat - start.lat);
+  const lonDelta = radians(end.lon - start.lon);
+  const arc = Math.sin(latDelta / 2) ** 2
+    + Math.cos(radians(start.lat)) * Math.cos(radians(end.lat)) * Math.sin(lonDelta / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(arc), Math.sqrt(1 - arc));
+}
+
+function nearbyUrl(location, radiusMeters, kind) {
+  const latDelta = radiusMeters / 1000 / 111.32;
+  const lonDelta = latDelta / Math.max(Math.cos(location.lat * Math.PI / 180), 0.1);
+  const params = new URLSearchParams({
+    amenity: kind,
+    format: "jsonv2",
+    addressdetails: "1",
+    extratags: "1",
+    countrycodes: "in",
+    limit: "50",
+    bounded: "1",
+    viewbox: [
+      location.lon - lonDelta,
+      location.lat + latDelta,
+      location.lon + lonDelta,
+      location.lat - latDelta,
+    ].join(","),
+  });
+  const providerUrl = new URL(PUBLIC_NOMINATIM);
+  providerUrl.search = params.toString();
+  return providerUrl.toString();
+}
+
+function mapPlace(result, location, kind) {
+  const coords = { lat: Number(result.lat), lon: Number(result.lon) };
+  const address = result.address || {};
+  const extra = result.extratags || {};
+  const street = [address.house_number, address.road].filter(Boolean).join(" ");
+  const area = address.neighbourhood || address.suburb || address.quarter || "";
+  const city = address.city || address.town || address.village || address.county || "";
+  const fullAddress = [street, area, city, address.postcode].filter(Boolean).join(", ");
+  return {
+    id: `${result.osm_type || "place"}/${result.osm_id || `${coords.lat},${coords.lon}`}`,
+    name: boundedText(result.name || result.display_name?.split(",")[0] || "", 180),
+    address: boundedText(fullAddress || result.display_name || "", 300),
+    phone: boundedText(extra.phone || extra["contact:phone"] || "", 60),
+    lat: coords.lat,
+    lon: coords.lon,
+    distanceKm: distanceKm(location, coords),
+    kind,
+    sourceUrl: result.osm_type && result.osm_id
+      ? `https://www.openstreetmap.org/${result.osm_type}/${result.osm_id}`
+      : "https://www.openstreetmap.org/",
+  };
+}
+
+function isPoliceStation(place) {
+  const stationName = /\b(?:police station|police post|police chowki|police outpost|police thana|thana|kotwali|p\.?s\.?)\b|थाना|चौकी|कोतवाली/i.test(place.name);
+  const notStation = /\b(?:transit camp|headquarters|residential complex|assistance booth|control room)\b/i.test(place.name);
+  return stationName && !notStation;
+}
+
+async function getNearbyPlaces(location, radiusMeters, kind) {
+  const key = `places:${kind}:${radiusMeters}:${location.lat.toFixed(4)}:${location.lon.toFixed(4)}`;
+  const cachedResults = cached(key);
+  if (cachedResults) return cachedResults;
+
+  const results = await withNominatimRateLimit(nearbyUrl(location, radiusMeters, kind));
+  if (!Array.isArray(results)) throw new Error("Map provider returned invalid results.");
+  const deduplicated = new Map();
+  results.forEach((result) => {
+    const place = mapPlace(result, location, kind);
+    if (!Number.isFinite(place.lat) || !Number.isFinite(place.lon) || place.distanceKm > radiusMeters / 1000) return;
+    if (!place.name || (kind === "police" && !isPoliceStation(place))) return;
+    deduplicated.set(place.id, place);
+  });
+  const places = [...deduplicated.values()].sort((first, second) => first.distanceKm - second.distanceKm);
+  cache(key, places);
+  return places;
+}
+
+async function readJsonBody(request) {
+  let body = "";
+  for await (const chunk of request) {
+    body += chunk;
+    if (Buffer.byteLength(body) > MAX_BODY_BYTES) throw new Error("Request body is too large.");
+  }
+  try {
+    return JSON.parse(body);
+  } catch {
+    throw new Error("Request body must be valid JSON.");
+  }
+}
+
+function isAuthorizedAdmin(request) {
+  const token = process.env.ADMIN_API_TOKEN;
+  if (!token) return false;
+  const authorization = request.headers.authorization || "";
+  const supplied = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
+  const expectedBuffer = Buffer.from(token);
+  const suppliedBuffer = Buffer.from(supplied);
+  return suppliedBuffer.length === expectedBuffer.length
+    && timingSafeEqual(suppliedBuffer, expectedBuffer);
+}
+
+async function handleApi(request, response, url) {
+  if (request.method === "GET" && url.pathname === "/api/health") {
+    return sendJson(response, 200, { status: "ok", database: "sqlite", mapProvider: "OpenStreetMap Nominatim" });
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/helplines") {
+    const rows = database.prepare("SELECT * FROM helplines ORDER BY category, name").all();
+    const q = boundedText(url.searchParams.get("q"), 100).toLocaleLowerCase("en");
+    const category = boundedText(url.searchParams.get("category"), 30);
+    if (category && category !== "all" && !ALLOWED_CATEGORIES.has(category)) {
+      return sendError(response, 400, "Unsupported helpline category.");
+    }
+    const helplines = rows.map(helplineFromRow).filter((item) => {
+      if (category && category !== "all" && item.category !== category) return false;
+      if (!q) return true;
+      const searchText = `${item.name} ${item.number} ${item.categoryLabel} ${item.availability} ${item.coverage} ${item.keywords}`
+        .toLocaleLowerCase("en");
+      return searchText.includes(q);
+    });
+    return sendJson(response, 200, { helplines });
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/geocode") {
+    const query = boundedText(url.searchParams.get("q"), 120);
+    if (query.length < 2) return sendError(response, 400, "Enter at least two characters to search for a place.");
+    const key = `geocode:${query.toLocaleLowerCase("en")}`;
+    const cachedResults = cached(key);
+    if (cachedResults) return sendJson(response, 200, { results: cachedResults });
+
+    const params = new URLSearchParams({
+      q: query,
+      format: "jsonv2",
+      addressdetails: "1",
+      countrycodes: "in",
+      limit: "1",
+    });
+    const providerUrl = new URL(PUBLIC_NOMINATIM);
+    providerUrl.search = params.toString();
+    const providerResults = await withNominatimRateLimit(providerUrl.toString());
+    if (!Array.isArray(providerResults)) throw new Error("Place search provider returned invalid results.");
+    const results = providerResults.slice(0, 1).map((result) => ({
+      lat: Number(result.lat),
+      lon: Number(result.lon),
+      displayName: boundedText(result.display_name, 300),
+      address: result.address || {},
+    }));
+    cache(key, results, 60 * 60 * 1000);
+    return sendJson(response, 200, { results });
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/places") {
+    const location = validCoordinates(url);
+    const radiusMeters = Number(url.searchParams.get("radius"));
+    const kind = url.searchParams.get("kind");
+    if (!location) return sendError(response, 400, "Valid latitude and longitude are required.");
+    if (![2000, 5000, 10000].includes(radiusMeters)) return sendError(response, 400, "Radius must be 2000, 5000, or 10000 meters.");
+    if (kind !== "hospital" && kind !== "police") return sendError(response, 400, "Kind must be hospital or police.");
+    const places = await getNearbyPlaces(location, radiusMeters, kind);
+    return sendJson(response, 200, { places, source: "OpenStreetMap contributors" });
+  }
+
+  if (url.pathname.startsWith("/api/admin/")) {
+    if (!process.env.ADMIN_API_TOKEN) return sendError(response, 503, "Administrative updates are disabled until ADMIN_API_TOKEN is configured.");
+    if (!isAuthorizedAdmin(request)) return sendError(response, 401, "Valid bearer token required.");
+    if (request.method !== "PUT" || url.pathname !== "/api/admin/helplines") {
+      return sendError(response, 404, "Admin endpoint not found.");
+    }
+    const item = await readJsonBody(request);
+    const validationError = validateHelpline(item);
+    if (validationError) return sendError(response, 400, validationError);
+    const id = boundedText(item.id, 120) || stableSeedId(item);
+    saveHelpline(item, id);
+    responseCache.clear();
+    const row = database.prepare("SELECT * FROM helplines WHERE id = ?").get(id);
+    return sendJson(response, 200, { helpline: helplineFromRow(row) });
+  }
+
+  return sendError(response, 404, "API route not found.");
+}
+
+function sendStaticFile(request, response, pathname) {
+  const target = PUBLIC_FILES.get(pathname);
+  if (!target) return false;
+  const filePath = path.join(ROOT, target[0]);
+  response.writeHead(200, {
+    "Content-Type": target[1],
+    "Cache-Control": "no-cache",
+  });
+  if (request.method === "HEAD") {
+    response.end();
+  } else {
+    createReadStream(filePath).pipe(response);
+  }
+  return true;
+}
+
+const server = createServer(async (request, response) => {
+  applySecurityHeaders(response);
+  if (!enforceRequestRate(request, response)) return;
+
+  let url;
+  try {
+    url = new URL(request.url, `http://${request.headers.host || "localhost"}`);
+  } catch {
+    return sendError(response, 400, "Invalid request URL.");
+  }
+
+  if (url.pathname.startsWith("/api/")) {
+    try {
+      await handleApi(request, response, url);
+    } catch (error) {
+      const message = error.name === "AbortError"
+        ? "The map service took too long to respond. Please retry."
+        : "The request could not be completed. Please retry.";
+      console.error(`[api] ${request.method} ${url.pathname}:`, error.message);
+      if (!response.headersSent) sendError(response, error.message.includes("too large") ? 413 : 502, message);
+      else response.destroy(error);
+    }
+    return;
+  }
+
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    response.setHeader("Allow", "GET, HEAD");
+    return sendError(response, 405, "Method not allowed.");
+  }
+  if (!sendStaticFile(request, response, url.pathname)) sendError(response, 404, "Page not found.");
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`Raksha Connect is listening on http://${HOST}:${PORT}`);
+  console.log(`SQLite database: ${DATABASE_PATH}`);
+});
+
+function shutdown() {
+  server.close(() => {
+    database.close();
+    process.exit(0);
+  });
+}
+
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);

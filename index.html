@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f6f7f3">
+    <meta
+      name="description"
+      content="Find important helpline numbers in India and nearby hospitals and police stations."
+    >
+    <title>Raksha Connect — India Emergency Help</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    >
+    <link rel="stylesheet" href="styles.css?v=3">
+    <script src="app.js?v=3" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to main content</a>
+
+    <header class="site-header">
+      <a class="brand" href="#" aria-label="Raksha Connect home">
+        <span class="brand-mark" aria-hidden="true">R</span>
+        <span>
+          <strong>Raksha Connect</strong>
+          <small>INDIA HELP DIRECTORY</small>
+        </span>
+      </a>
+      <nav class="header-links" aria-label="Main navigation">
+        <a href="#helplines">Helplines</a>
+        <a href="#nearby">Nearby help</a>
+      </nav>
+      <a class="header-emergency" href="tel:112">
+        <span aria-hidden="true">☎</span>
+        <span>Emergency <strong>112</strong></span>
+      </a>
+    </header>
+
+    <main id="main">
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="hero-content">
+          <div class="eyebrow"><span class="live-dot"></span> HELP IS ONE CALL AWAY</div>
+          <h1 id="hero-title">When it matters,<br><em>help is close.</em></h1>
+          <p>
+            Find essential helpline numbers in India, or look up nearby hospitals and police stations.
+            Your location is only used with your permission.
+          </p>
+          <div class="hero-actions">
+            <a class="button button-light" href="#helplines">Browse helplines <span aria-hidden="true">↓</span></a>
+            <button class="button button-outline" id="hero-locate" type="button">
+              <span aria-hidden="true">⌖</span> Find help near me
+            </button>
+          </div>
+          <div class="hero-note">
+            <span class="shield-icon" aria-hidden="true">✓</span>
+            In an emergency, dial India's unified helpline: <strong>112</strong>.
+          </div>
+        </div>
+        <div class="hero-art" aria-hidden="true">
+          <div class="art-orbit orbit-one"></div>
+          <div class="art-orbit orbit-two"></div>
+          <div class="art-cross">+</div>
+          <div class="art-card art-card-main">
+            <span class="art-card-icon">✚</span>
+            <span class="art-card-label">EMERGENCY SUPPORT</span>
+            <strong>112</strong>
+            <span class="art-card-caption">One number · all emergencies</span>
+          </div>
+          <div class="art-card art-card-small">
+            <span class="art-pin">⌖</span>
+            <span><strong>Near you</strong><small>Hospitals · Police</small></span>
+          </div>
+          <span class="art-spark spark-one">✳</span>
+          <span class="art-spark spark-two">✦</span>
+        </div>
+      </section>
+
+      <section class="quick-strip" aria-label="Quick helplines">
+        <div class="quick-label">
+          <span class="quick-label-icon" aria-hidden="true">✦</span>
+          <span><strong>Quick access</strong><small>Tap to call</small></span>
+        </div>
+        <a class="quick-number" href="tel:112"><span class="quick-symbol police">✚</span><span><small>Emergency</small><strong>112</strong></span><span class="quick-arrow">↗</span></a>
+        <a class="quick-number" href="tel:108"><span class="quick-symbol ambulance">✚</span><span><small>Ambulance*</small><strong>108</strong></span><span class="quick-arrow">↗</span></a>
+        <a class="quick-number" href="tel:1098"><span class="quick-symbol child">♡</span><span><small>Child Helpline</small><strong>1098</strong></span><span class="quick-arrow">↗</span></a>
+        <a class="quick-number" href="tel:1930"><span class="quick-symbol cyber">⌘</span><span><small>Cyber Fraud</small><strong>1930</strong></span><span class="quick-arrow">↗</span></a>
+      </section>
+
+      <section class="section helpline-section" id="helplines" aria-labelledby="helpline-title">
+        <div class="section-heading">
+          <div>
+            <div class="section-kicker">HELP ACROSS INDIA</div>
+            <h2 id="helpline-title">Helpline directory<span class="heading-period">.</span></h2>
+            <p>Find a number by service and call directly.</p>
+          </div>
+          <label class="state-picker">
+            <span>Select your state / UT</span>
+            <select id="state-select" aria-label="Select your state or union territory">
+              <option value="">Choose a state (optional)</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="directory-tools">
+          <label class="search-box">
+            <span aria-hidden="true">⌕</span>
+            <input id="helpline-search" type="search" placeholder="Search services or numbers..." autocomplete="off">
+            <kbd>/</kbd>
+          </label>
+          <label class="category-picker">
+            <span class="sr-only">Choose a category</span>
+            <select id="category-filter">
+              <option value="all">All services</option>
+              <option value="emergency">Emergency</option>
+              <option value="health">Health</option>
+              <option value="women">Women's safety</option>
+              <option value="child">Child support</option>
+              <option value="cyber">Cyber safety</option>
+              <option value="senior">Senior citizens</option>
+              <option value="travel">Travel &amp; road</option>
+              <option value="utility">Other support</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="state-note" id="state-note" role="status" hidden></div>
+        <div class="helpline-grid" id="helpline-list" aria-live="polite"></div>
+        <p class="directory-footnote">
+          <span aria-hidden="true">ⓘ</span>
+          This is a selected directory, not a complete list of every state and local helpline.
+          Availability and call routing for services such as 108, 102, 181, and 1091 may vary by state.
+          In immediate danger, call <strong>112</strong>. Numbers and service hours can change; check the official source before calling.
+        </p>
+      </section>
+
+      <section class="nearby-section" id="nearby" aria-labelledby="nearby-title">
+        <div class="nearby-top">
+          <div class="nearby-heading">
+            <div class="section-kicker section-kicker-light">LOCATION-BASED SEARCH</div>
+            <h2 id="nearby-title">Help near you<span class="heading-period">.</span></h2>
+            <p>Find nearby hospitals and police stations. We ask permission before using your location.</p>
+          </div>
+          <div class="nearby-controls">
+            <button class="button button-accent" id="locate-button" type="button">
+              <span aria-hidden="true">⌖</span> Use my location
+            </button>
+            <span class="control-or">OR</span>
+            <form class="place-search" id="place-search-form">
+              <label class="sr-only" for="place-query">City, area, or PIN code</label>
+              <input id="place-query" name="place" type="search" placeholder="City, area, or PIN code" required>
+              <button type="submit" aria-label="Search for an area">Search <span aria-hidden="true">→</span></button>
+            </form>
+          </div>
+        </div>
+
+        <div class="nearby-panel">
+          <div class="nearby-panel-top">
+            <div class="results-location">
+              <span class="location-pulse" aria-hidden="true"></span>
+              <span><strong id="location-label">Choose a location</strong><small id="location-subtitle">Your precise location is not stored</small></span>
+            </div>
+            <label class="radius-picker">
+              <span>Radius</span>
+              <select id="radius-select" aria-label="Search radius">
+                <option value="2000">2 km</option>
+                <option value="5000" selected>5 km</option>
+                <option value="10000">10 km</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="results-tabs" role="tablist" aria-label="Place type">
+            <button class="result-tab is-active" id="tab-hospitals" type="button" role="tab" aria-selected="true" aria-controls="place-results" data-kind="hospital">
+              <span aria-hidden="true">✚</span> Hospitals <span class="tab-count" id="hospital-count">—</span>
+            </button>
+            <button class="result-tab" id="tab-police" type="button" role="tab" aria-selected="false" aria-controls="place-results" data-kind="police">
+              <span aria-hidden="true">♢</span> Police stations <span class="tab-count" id="police-count">—</span>
+            </button>
+            <a class="map-link" id="open-map-link" href="https://www.openstreetmap.org/" target="_blank" rel="noopener noreferrer" hidden>
+              View map <span aria-hidden="true">↗</span>
+            </a>
+          </div>
+
+          <div class="place-results" id="place-results" role="tabpanel" aria-labelledby="tab-hospitals" aria-live="polite">
+            <div class="empty-state" id="nearby-empty">
+              <span class="empty-icon" aria-hidden="true">⌖</span>
+              <strong>Help may be closer than you think</strong>
+              <span>Allow location access or search for an area to get started.</span>
+            </div>
+          </div>
+          <div class="nearby-disclaimer">
+            <span aria-hidden="true">ⓘ</span>
+            Place information comes from OpenStreetMap contributors. This website does not store your location in its database;
+            your search location is sent to the map provider, and phone numbers may be missing.
+            In an emergency, call <a href="tel:112">112</a>.
+          </div>
+        </div>
+        <div class="map-attribution">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a></div>
+      </section>
+
+      <section class="trust-section" aria-label="Privacy and information">
+        <div class="trust-item">
+          <span class="trust-icon privacy" aria-hidden="true">◉</span>
+          <div><strong>Your permission, your control</strong><p>Your location is used only to search; this website does not save it to its database.</p></div>
+        </div>
+        <div class="trust-item">
+          <span class="trust-icon source" aria-hidden="true">✓</span>
+          <div><strong>Check the source</strong><p>Helpline entries link to their listed sources. Confirm details when needed.</p></div>
+        </div>
+        <div class="trust-item">
+          <span class="trust-icon fast" aria-hidden="true">↗</span>
+          <div><strong>Easy to call</strong><p>On mobile, a call link opens your dialer. You confirm before placing the call.</p></div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <a class="brand footer-brand" href="#">
+        <span class="brand-mark" aria-hidden="true">R</span>
+        <span><strong>Raksha Connect</strong><small>Help is close.</small></span>
+      </a>
+      <div class="footer-copy">
+        <span>Information may change. This is not a government emergency service.</span>
+        <span>For immediate help, dial <a href="tel:112">112</a>.</span>
+      </div>
+      <a class="back-top" href="#main">Back to top ↑</a>
+    </footer>
+  </body>
+</html>

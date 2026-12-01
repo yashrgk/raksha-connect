@@ -1,0 +1,59 @@
+# Raksha Connect — India Emergency Help
+
+Raksha Connect is a full-stack, English-language emergency-directory web application. The browser uses HTML, CSS, and JavaScript; a Node.js server owns the SQLite directory and proxies/caches map requests.
+
+## Requirements
+
+- Node.js 22.15 or newer. The app uses Node's built-in `node:sqlite`; there are no npm dependencies.
+- Internet access for the OpenStreetMap geocoder/place search.
+- HTTPS in production. Browser geolocation works on `localhost` during development and requires a secure origin when deployed.
+
+## Run locally
+
+```powershell
+npm start
+```
+
+Open `http://localhost:3000`. To reload the server automatically during development, use `npm run dev`.
+
+The SQLite database is created at `.data/sahara.sqlite` and survives server restarts. On first startup, national seed entries from `data/helplines.json` are inserted. Keep `.data` on persistent storage when deploying and back it up.
+
+## Application features
+
+- SQLite-backed helpline directory and API search (`GET /api/helplines`).
+- Click-to-call links; the phone/device still asks the user to confirm the call.
+- Permission-based browser location and manual Indian city/area/pincode lookup.
+- Nearby hospitals and police stations (`GET /api/places`) with distance, mapped contact details when present, and directions.
+- Server-side Nominatim rate limiting, short-lived in-memory result caching, and basic per-IP request limits.
+- Protected helpline upsert endpoint (`PUT /api/admin/helplines`) for a central directory update workflow.
+- Security headers and input validation on API endpoints.
+
+## Maintain the helpline directory
+
+The initial directory is in `data/helplines.json`. Review every number, service description, and source against the current official service before publishing changes. Records with `verified: true` have a source reference; that flag does **not** mean an automated, current verification has been performed.
+
+For central updates, configure a strong server-only `ADMIN_API_TOKEN`. Example for PowerShell:
+
+```powershell
+$env:ADMIN_API_TOKEN = "replace-with-a-long-random-secret"
+$env:NOMINATIM_CONTACT = "maintainer@example.org"
+npm start
+```
+
+Then send an authenticated JSON `PUT` request to `/api/admin/helplines` with a record from `data/helplines.json` (or a new record). The API validates the input and writes it to SQLite. Never put the admin token in browser JavaScript or commit it to source control.
+
+## Map data and production deployment
+
+The server calls OpenStreetMap's public Nominatim service and applies a process-wide request interval/cache. This is appropriate for development and small deployments only. Public geocoding endpoints can rate-limit, change, or be unavailable and do not provide an uptime contract. For a public/high-traffic emergency service, choose a contracted or self-hosted geocoding/places provider, review its terms, configure the provider endpoint on the server, and monitor it. Location or typed area is sent to the map provider to return results; the application does not write user locations to SQLite. Cached nearby results exist temporarily in server memory.
+
+Deploy behind a TLS-enabled reverse proxy/platform with a persistent disk/volume, `PORT`, `ADMIN_API_TOKEN`, and `NOMINATIM_CONTACT` configured as environment variables. Set `TRUST_PROXY=1` only if that trusted proxy sets `X-Forwarded-For`; do not enable it when the Node server is directly reachable. Geolocation will not work over an insecure public HTTP origin.
+
+## Important directory coverage limitation
+
+This release is a working full-stack application, but its initial seed is **not a complete, verified list of every Indian national and state/UT helpline**. The state selector currently explains that limitation; it does not invent local numbers. Build and review the state-wise directory from current official state/UT sources before representing it as comprehensive or using it as a life-critical authority. Nearby-place data can also omit entries or contact numbers. In an emergency, dial 112.
+
+## Checks
+
+```powershell
+npm run check
+```
