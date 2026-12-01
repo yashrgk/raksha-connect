@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: raksha-connect
+    runtime: node
+    plan: free
+    branch: main
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeployTrigger: off
+    envVars:
+      - key: NOMINATIM_CONTACT
+        sync: false
