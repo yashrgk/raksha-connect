@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:net";
+import { createServer as createHttpServer } from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -11,8 +12,11 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const ADMIN_TOKEN = "test-only-local-admin-token";
 let baseUrl;
+let mapProviderUrl;
 let dataDirectory;
 let child;
+let mapProvider;
+let mapProviderMode = "json";
 
 async function reservePort() {
   const listener = createServer();
@@ -39,6 +43,30 @@ async function waitForServer(url) {
 
 before(async () => {
   const port = await reservePort();
+  mapProvider = createHttpServer((request, response) => {
+    if (mapProviderMode === "html") {
+      response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      response.end("<!doctype html><html><body>Unexpected HTML error page</body></html>");
+      return;
+    }
+
+    const url = new URL(request.url, "http://localhost");
+    const kind = url.searchParams.get("amenity");
+    response.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+    response.end(JSON.stringify([{
+      osm_type: "node",
+      osm_id: kind === "police" ? 22 : 11,
+      lat: "28.6318",
+      lon: "77.2194",
+      name: kind === "police" ? "Test Police Station" : "Test Hospital",
+      display_name: kind === "police" ? "Test Police Station, Delhi, India" : "Test Hospital, Delhi, India",
+      address: { city: "Delhi", state: "Delhi", postcode: "110001" },
+      extratags: { phone: "+91-12345" },
+    }]));
+  });
+  mapProvider.listen(0, "127.0.0.1");
+  await once(mapProvider, "listening");
+  mapProviderUrl = `http://127.0.0.1:${mapProvider.address().port}/search`;
   dataDirectory = await mkdtemp(path.join(os.tmpdir(), "sahara-test-"));
   baseUrl = `http://127.0.0.1:${port}`;
   child = spawn(process.execPath, ["server.js"], {
@@ -48,6 +76,7 @@ before(async () => {
       ADMIN_API_TOKEN: ADMIN_TOKEN,
       DATA_DIR: dataDirectory,
       HOST: "127.0.0.1",
+      NOMINATIM_URL: mapProviderUrl,
       PORT: String(port),
       NOMINATIM_CONTACT: "test@example.invalid",
     },
@@ -60,6 +89,9 @@ after(async () => {
   if (child && child.exitCode === null) {
     child.kill();
     await once(child, "exit");
+  }
+  if (mapProvider?.listening) {
+    await new Promise((resolve, reject) => mapProvider.close((error) => error ? reject(error) : resolve()));
   }
   if (dataDirectory) await rm(dataDirectory, { recursive: true, force: true });
 });
@@ -99,6 +131,22 @@ test("nearby search validates coordinates and radius before calling a provider",
 
   const invalidKind = await fetch(`${baseUrl}/api/places?lat=28.6&lon=77.2&radius=5000&kind=school`);
   assert.equal(invalidKind.status, 400);
+});
+
+test("nearby search returns places and converts HTML provider errors into readable JSON", async () => {
+  mapProviderMode = "json";
+  const successful = await fetch(`${baseUrl}/api/places?lat=28.6318&lon=77.2194&radius=5000&kind=hospital`);
+  assert.equal(successful.status, 200);
+  const places = await successful.json();
+  assert.equal(places.places.length, 1);
+  assert.equal(places.places[0].name, "Test Hospital");
+
+  mapProviderMode = "html";
+  const blocked = await fetch(`${baseUrl}/api/places?lat=28.635&lon=77.225&radius=5000&kind=hospital`);
+  assert.equal(blocked.status, 503);
+  assert.match(blocked.headers.get("content-type"), /application\/json/);
+  const error = await blocked.json();
+  assert.match(error.error, /HTML error page/);
 });
 
 test("admin upserts require a token and persist validated helplines", async () => {

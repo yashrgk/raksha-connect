@@ -263,6 +263,41 @@ function cache(key, value, ttlMs = CACHE_TTL_MS) {
 let upstreamQueue = Promise.resolve();
 let lastUpstreamRequestAt = 0;
 
+class MapProviderError extends Error {
+  constructor(message, statusCode = 503) {
+    super(message);
+    this.name = "MapProviderError";
+    this.statusCode = statusCode;
+    this.publicMessage = message;
+  }
+}
+
+async function readMapProviderJson(response) {
+  if (!response.ok) {
+    const limited = response.status === 403 || response.status === 429;
+    throw new MapProviderError(
+      limited
+        ? "The map provider is temporarily limiting requests from this server. Please try again later."
+        : `The map provider is temporarily unavailable (HTTP ${response.status}). Please try again later.`,
+      limited ? 503 : 502,
+    );
+  }
+
+  const contentType = response.headers.get("content-type") || "";
+  const body = await response.text();
+  if (!contentType.includes("application/json") && !contentType.includes("+json")) {
+    throw new MapProviderError(
+      "The map provider returned an HTML error page instead of place data. It may be temporarily blocking this server; please try again later.",
+    );
+  }
+
+  try {
+    return JSON.parse(body);
+  } catch {
+    throw new MapProviderError("The map provider returned invalid place data. Please try again later.");
+  }
+}
+
 function withNominatimRateLimit(url) {
   const request = upstreamQueue.then(async () => {
     const delay = Math.max(0, 1100 - (Date.now() - lastUpstreamRequestAt));
@@ -279,8 +314,7 @@ function withNominatimRateLimit(url) {
         },
         signal: controller.signal,
       });
-      if (!response.ok) throw new Error(`Map provider returned ${response.status}.`);
-      return await response.json();
+      return await readMapProviderJson(response);
     } finally {
       clearTimeout(timeout);
     }
@@ -516,11 +550,13 @@ const server = createServer(async (request, response) => {
     try {
       await handleApi(request, response, url);
     } catch (error) {
-      const message = error.name === "AbortError"
+      const message = error.publicMessage || (error.name === "AbortError"
         ? "The map service took too long to respond. Please retry."
-        : "The request could not be completed. Please retry.";
+        : "The request could not be completed. Please retry.");
+      const statusCode = error.statusCode
+        || (error.name === "AbortError" ? 504 : error.message.includes("too large") ? 413 : 500);
       console.error(`[api] ${request.method} ${url.pathname}:`, error.message);
-      if (!response.headersSent) sendError(response, error.message.includes("too large") ? 413 : 502, message);
+      if (!response.headersSent) sendError(response, statusCode, message);
       else response.destroy(error);
     }
     return;

@@ -48,6 +48,18 @@ The server calls OpenStreetMap's public Nominatim service and applies a process-
 
 Deploy behind a TLS-enabled reverse proxy/platform with a persistent disk/volume, `PORT`, `ADMIN_API_TOKEN`, and `NOMINATIM_CONTACT` configured as environment variables. Set `TRUST_PROXY=1` only if that trusted proxy sets `X-Forwarded-For`; do not enable it when the Node server is directly reachable. Geolocation will not work over an insecure public HTTP origin.
 
+### Nearby search returns `Unexpected token '<'` or an HTML response
+
+The browser expected JSON from `/api/places`, but the hosting service returned an HTML page instead. This commonly happens when the project is deployed as a **static site**: static hosting serves `index.html` for `/api/...` instead of running this Node.js server. It can also happen if a reverse proxy routes `/api` away from the Node process.
+
+Deploy this repository as a **Node.js Web Service**, not a static site:
+
+- Build command: `npm install`
+- Start command: `npm start`
+- Health check: `/api/health`
+
+After deployment, open `https://YOUR-SERVICE-URL/api/health`. It must return JSON containing `"status":"ok"`. If it displays an HTML page, fix the service type or `/api` routing before retrying nearby search. The browser now shows this deployment hint rather than a raw JSON parser error. Upstream map-provider rate limits are reported separately.
+
 ## Important directory coverage limitation
 
 This release is a working full-stack application, but its initial seed is **not a complete, verified list of every Indian national and state/UT helpline**. The state selector currently explains that limitation; it does not invent local numbers. Build and review the state-wise directory from current official state/UT sources before representing it as comprehensive or using it as a life-critical authority. Nearby-place data can also omit entries or contact numbers. In an emergency, dial 112.

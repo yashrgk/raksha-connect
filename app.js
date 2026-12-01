@@ -114,10 +114,32 @@ function renderHelplines() {
   `).join("");
 }
 
+async function readApiJson(response) {
+  const contentType = response.headers.get("content-type") || "";
+  const body = await response.text();
+  let payload;
+
+  try {
+    payload = JSON.parse(body);
+  } catch {
+    if (contentType.includes("text/html") || /^\s*(?:<!doctype html|<html)/i.test(body)) {
+      throw new Error(
+        "The site returned an HTML page instead of API data. Deploy Raksha Connect as a Node.js Web Service with `npm start` (not as a static site), then confirm /api/health returns status ok.",
+      );
+    }
+    throw new Error(`The server returned an invalid response (HTTP ${response.status}). Please try again later.`);
+  }
+
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new Error("The server returned an invalid API response. Please try again later.");
+  }
+  return payload;
+}
+
 async function loadHelplines() {
   try {
     const response = await fetch("/api/helplines");
-    const payload = await response.json();
+    const payload = await readApiJson(response);
     if (!response.ok) throw new Error(payload.error || "Helpline directory could not be loaded.");
     if (!Array.isArray(payload.helplines)) throw new Error("Helpline directory returned invalid data.");
     HELPLINES = payload.helplines;
@@ -270,7 +292,7 @@ async function loadNearbyPlaces(location, kind, radius) {
     kind,
   });
   const response = await fetch(`/api/places?${params.toString()}`);
-  const payload = await response.json();
+  const payload = await readApiJson(response);
   if (!response.ok) throw new Error(payload.error || "Nearby information is unavailable.");
   if (!Array.isArray(payload.places)) throw new Error("The places response was invalid.");
   return payload.places;
@@ -326,7 +348,7 @@ async function searchPlace(event) {
   try {
     const params = new URLSearchParams({ q: query });
     const response = await fetch(`/api/geocode?${params.toString()}`);
-    const payload = await response.json();
+    const payload = await readApiJson(response);
     if (!response.ok) throw new Error(payload.error || "The area search service is currently unavailable.");
     const results = payload.results;
     if (!results.length) {
