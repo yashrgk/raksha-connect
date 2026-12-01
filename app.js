@@ -124,7 +124,7 @@ async function readApiJson(response) {
   } catch {
     if (contentType.includes("text/html") || /^\s*(?:<!doctype html|<html)/i.test(body)) {
       throw new Error(
-        "The site returned an HTML page instead of API data. Deploy Raksha Connect as a Node.js Web Service with `npm start` (not as a static site), then confirm /api/health returns status ok.",
+        "The site returned an HTML page instead of API data. On localhost, run `npm start` from the project folder and open `http://localhost:3000` (not Live Server or a static preview). For a public site, deploy it as a Node.js Web Service. Confirm `/api/health` returns JSON with status `ok`.",
       );
     }
     throw new Error(`The server returned an invalid response (HTTP ${response.status}). Please try again later.`);

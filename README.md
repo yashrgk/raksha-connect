@@ -18,6 +18,10 @@ Open `http://localhost:3000`. To reload the server automatically during developm
 
 The SQLite database is created at `.data/sahara.sqlite` and survives server restarts. On first startup, national seed entries from `data/helplines.json` are inserted. Keep `.data` on persistent storage when deploying and back it up.
 
+### If localhost shows an HTML/API error
+
+Run `npm start` in a terminal opened at the project root and visit `http://localhost:3000`. Do not open `index.html` directly or use VS Code Live Server/a static preview: those serve the frontend without the Node API, so requests to `/api/...` may receive an HTML page. Check `http://localhost:3000/api/health`; it must return JSON with `"status":"ok"`. If the server reports that port 3000 is already in use, stop the other process using that port or set `PORT` to another available port and open that port instead.
+
 ## Application features
 
 - SQLite-backed helpline directory and API search (`GET /api/helplines`).
