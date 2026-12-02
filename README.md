@@ -22,7 +22,7 @@ The SQLite database is created at `.data/sahara.sqlite` and survives server rest
 
 ### One-click Render preview
 
-Click the **Deploy to Render** button above, sign in to Render, and provide a contact email for `NOMINATIM_CONTACT` when prompted. The Blueprint creates a free Node.js Web Service and uses `/api/health` for deployment checks. When deployment finishes, Render will display your public `onrender.com` URL. The service uses manual deploys, so future GitHub pushes will not redeploy without your approval.
+Click the **Deploy to Render** button above, sign in to Render, and provide a contact email for `NOMINATIM_CONTACT` when prompted. The Blueprint creates a free Node.js Web Service and uses `/api/health` for deployment checks. When deployment finishes, Render will display your public `onrender.com` URL. The service auto-deploys commits pushed to its configured `main` branch.
 
 This free preview is not production-grade: Render can spin it down while idle, and its filesystem is ephemeral. SQLite is recreated from the bundled seed after restarts, so administrative database edits and cached data are not durable. Reliable ongoing use requires paid persistent storage or a database migration. Review Render's current pricing and approve charges in your account before selecting a paid option. Do not rely on this directory or public map-data endpoint as the sole source during an emergency.
 
