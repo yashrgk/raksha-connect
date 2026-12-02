@@ -16,7 +16,9 @@ let mapProviderUrl;
 let dataDirectory;
 let child;
 let mapProvider;
-let mapProviderMode = "json";
+let overpassPrimaryStatus = 629;
+let overpassFallbackMode = "json";
+let photonMode = "json";
 
 async function reservePort() {
   const listener = createServer();
@@ -44,29 +46,77 @@ async function waitForServer(url) {
 before(async () => {
   const port = await reservePort();
   mapProvider = createHttpServer((request, response) => {
-    if (mapProviderMode === "html") {
-      response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-      response.end("<!doctype html><html><body>Unexpected HTML error page</body></html>");
+    const url = new URL(request.url, "http://localhost");
+    if (url.pathname === "/overpass-primary") {
+      response.writeHead(overpassPrimaryStatus, { "Content-Type": "text/html; charset=utf-8" });
+      response.end("<!doctype html><html><body>Provider is rate limiting</body></html>");
       return;
     }
 
-    const url = new URL(request.url, "http://localhost");
-    const kind = url.searchParams.get("amenity");
-    response.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-    response.end(JSON.stringify([{
-      osm_type: "node",
-      osm_id: kind === "police" ? 22 : 11,
-      lat: "28.6318",
-      lon: "77.2194",
-      name: kind === "police" ? "Test Police Station" : "Test Hospital",
-      display_name: kind === "police" ? "Test Police Station, Delhi, India" : "Test Hospital, Delhi, India",
-      address: { city: "Delhi", state: "Delhi", postcode: "110001" },
-      extratags: { phone: "+91-12345" },
-    }]));
+    if (url.pathname === "/overpass-fallback") {
+      if (overpassFallbackMode === "html") {
+        response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        response.end("<!doctype html><html><body>Unexpected HTML error page</body></html>");
+        return;
+      }
+      let requestBody = "";
+      request.on("data", (chunk) => { requestBody += chunk; });
+      request.on("end", () => {
+        const query = new URLSearchParams(requestBody).get("data") || "";
+        const isPolice = query.includes('"amenity"="police"');
+        response.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+        response.end(JSON.stringify({
+          elements: [{
+            type: "node",
+            id: isPolice ? 22 : 11,
+            lat: 28.6318,
+            lon: 77.2194,
+            tags: {
+              name: isPolice ? "Test Police Station" : "Test Hospital",
+              amenity: isPolice ? "police" : "hospital",
+              phone: "+91-12345",
+              "addr:city": "Delhi",
+            },
+          }],
+        }));
+      });
+      return;
+    }
+
+    if (url.pathname === "/photon") {
+      if (photonMode === "html") {
+        response.writeHead(629, { "Content-Type": "text/html; charset=utf-8" });
+        response.end("<!doctype html><html><body>Provider is rate limiting</body></html>");
+        return;
+      }
+      response.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+      response.end(JSON.stringify({
+        type: "FeatureCollection",
+        features: [{
+          geometry: { type: "Point", coordinates: [77.2194, 28.6318] },
+          properties: { name: "Test Area", city: "Delhi", state: "Delhi", countrycode: "IN" },
+        }],
+      }));
+      return;
+    }
+
+    if (url.pathname === "/search") {
+      response.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+      response.end(JSON.stringify([{
+        lat: "28.6318",
+        lon: "77.2194",
+        display_name: "Test Area, Delhi, India",
+        address: { city: "Delhi", state: "Delhi" },
+      }]));
+      return;
+    }
+
+    response.writeHead(404);
+    response.end();
   });
   mapProvider.listen(0, "127.0.0.1");
   await once(mapProvider, "listening");
-  mapProviderUrl = `http://127.0.0.1:${mapProvider.address().port}/search`;
+  mapProviderUrl = `http://127.0.0.1:${mapProvider.address().port}`;
   dataDirectory = await mkdtemp(path.join(os.tmpdir(), "sahara-test-"));
   baseUrl = `http://127.0.0.1:${port}`;
   child = spawn(process.execPath, ["server.js"], {
@@ -76,7 +126,9 @@ before(async () => {
       ADMIN_API_TOKEN: ADMIN_TOKEN,
       DATA_DIR: dataDirectory,
       HOST: "127.0.0.1",
-      NOMINATIM_URL: mapProviderUrl,
+      NOMINATIM_URL: `${mapProviderUrl}/search`,
+      OVERPASS_URLS: `${mapProviderUrl}/overpass-primary,${mapProviderUrl}/overpass-fallback`,
+      PHOTON_URL: `${mapProviderUrl}/photon`,
       PORT: String(port),
       NOMINATIM_CONTACT: "test@example.invalid",
     },
@@ -134,19 +186,36 @@ test("nearby search validates coordinates and radius before calling a provider",
 });
 
 test("nearby search returns places and converts HTML provider errors into readable JSON", async () => {
-  mapProviderMode = "json";
+  overpassPrimaryStatus = 629;
+  overpassFallbackMode = "json";
   const successful = await fetch(`${baseUrl}/api/places?lat=28.6318&lon=77.2194&radius=5000&kind=hospital`);
   assert.equal(successful.status, 200);
   const places = await successful.json();
   assert.equal(places.places.length, 1);
   assert.equal(places.places[0].name, "Test Hospital");
+  assert.equal(places.places[0].phone, "+91-12345");
 
-  mapProviderMode = "html";
+  const policeResponse = await fetch(`${baseUrl}/api/places?lat=28.6318&lon=77.2194&radius=5000&kind=police`);
+  assert.equal(policeResponse.status, 200);
+  const policePlaces = await policeResponse.json();
+  assert.equal(policePlaces.places.length, 1);
+  assert.equal(policePlaces.places[0].name, "Test Police Station");
+
+  overpassFallbackMode = "html";
   const blocked = await fetch(`${baseUrl}/api/places?lat=28.635&lon=77.225&radius=5000&kind=hospital`);
   assert.equal(blocked.status, 503);
   assert.match(blocked.headers.get("content-type"), /application\/json/);
   const error = await blocked.json();
   assert.match(error.error, /HTML error page/);
+});
+
+test("manual location search falls back to Nominatim when Photon returns HTTP 629", async () => {
+  photonMode = "html";
+  const response = await fetch(`${baseUrl}/api/geocode?q=Fallback%20Area`);
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.results[0].displayName, "Test Area, Delhi, India");
+  photonMode = "json";
 });
 
 test("admin upserts require a token and persist validated helplines", async () => {

@@ -7,7 +7,7 @@ Raksha Connect is a full-stack, English-language emergency-directory web applica
 ## Requirements
 
 - Node.js 22.15 or newer. The app uses Node's built-in `node:sqlite`; there are no npm dependencies.
-- Internet access for the OpenStreetMap geocoder/place search.
+- Internet access for public OpenStreetMap-based nearby-place and area-search services.
 - HTTPS in production. Browser geolocation works on `localhost` during development and requires a secure origin when deployed.
 
 ## Run locally
@@ -36,7 +36,7 @@ Run `npm start` in a terminal opened at the project root and visit `http://local
 - Click-to-call links; the phone/device still asks the user to confirm the call.
 - Permission-based browser location and manual Indian city/area/pincode lookup.
 - Nearby hospitals and police stations (`GET /api/places`) with distance, mapped contact details when present, and directions.
-- Server-side Nominatim rate limiting, short-lived in-memory result caching, and basic per-IP request limits.
+- Server-side Overpass endpoint fallback, Photon-first area search, request spacing, short-lived result caching, and basic per-IP request limits.
 - Protected helpline upsert endpoint (`PUT /api/admin/helplines`) for a central directory update workflow.
 - Security headers and input validation on API endpoints.
 
@@ -56,7 +56,9 @@ Then send an authenticated JSON `PUT` request to `/api/admin/helplines` with a r
 
 ## Map data and production deployment
 
-The server calls OpenStreetMap's public Nominatim service and applies a process-wide request interval/cache. This is appropriate for development and small deployments only. Public geocoding endpoints can rate-limit, change, or be unavailable and do not provide an uptime contract. For a public/high-traffic emergency service, choose a contracted or self-hosted geocoding/places provider, review its terms, configure the provider endpoint on the server, and monitor it. Location or typed area is sent to the map provider to return results; the application does not write user locations to SQLite. Cached nearby results exist temporarily in server memory.
+Nearby hospitals and police stations are queried from OpenStreetMap through the Overpass API. If one public endpoint is unavailable or rate-limits the service (including HTTP 629), the server tries the next configured endpoint. Typed area search uses Photon first and falls back to Nominatim if Photon is unavailable. Requests are spaced and results are temporarily cached in server memory. Public endpoints can rate-limit, change, or be unavailable and do not provide an uptime contract; this fallback improves resilience but does not guarantee production availability. For a public/high-traffic emergency service, use a contracted or self-hosted places/geocoding provider, review its terms, and monitor it. Location or typed area is sent to the map provider to return results; the application does not write user locations to SQLite.
+
+The default Overpass endpoint list can be overridden on the server with `OVERPASS_URLS`, a comma-separated list of HTTPS interpreter URLs. `PHOTON_URL` and `NOMINATIM_URL` can also be set server-side. Do not put provider credentials in browser JavaScript.
 
 Deploy behind a TLS-enabled reverse proxy/platform with a persistent disk/volume, `PORT`, `ADMIN_API_TOKEN`, and `NOMINATIM_CONTACT` configured as environment variables. Set `TRUST_PROXY=1` only if that trusted proxy sets `X-Forwarded-For`; do not enable it when the Node server is directly reachable. Geolocation will not work over an insecure public HTTP origin.
 

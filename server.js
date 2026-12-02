@@ -12,6 +12,19 @@ const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || "0.0.0.0";
 const GEOCODER_URL = "https://nominatim.openstreetmap.org/search";
 const PUBLIC_NOMINATIM = process.env.NOMINATIM_URL || GEOCODER_URL;
+const PHOTON_URL = process.env.PHOTON_URL || "https://photon.komoot.io/api/";
+const DEFAULT_OVERPASS_URLS = [
+  "https://overpass.openstreetmap.fr/api/interpreter",
+  "https://overpass-api.de/api/interpreter",
+  "https://overpass.kumi.systems/api/interpreter",
+];
+const CONFIGURED_OVERPASS_URLS = (process.env.OVERPASS_URLS || "")
+  .split(",")
+  .map((value) => value.trim())
+  .filter(Boolean);
+const OVERPASS_URLS = CONFIGURED_OVERPASS_URLS.length
+  ? [...new Set(CONFIGURED_OVERPASS_URLS)]
+  : DEFAULT_OVERPASS_URLS;
 const USER_AGENT = `RakshaConnect/1.0 (${process.env.NOMINATIM_CONTACT || "contact not configured"})`;
 const CACHE_TTL_MS = 15 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 500;
@@ -274,7 +287,7 @@ class MapProviderError extends Error {
 
 async function readMapProviderJson(response) {
   if (!response.ok) {
-    const limited = response.status === 403 || response.status === 429;
+    const limited = response.status === 403 || response.status === 429 || response.status === 629;
     throw new MapProviderError(
       limited
         ? "The map provider is temporarily limiting requests from this server. Please try again later."
@@ -298,7 +311,7 @@ async function readMapProviderJson(response) {
   }
 }
 
-function withNominatimRateLimit(url) {
+function withMapProviderRateLimit(url, options = {}) {
   const request = upstreamQueue.then(async () => {
     const delay = Math.max(0, 1100 - (Date.now() - lastUpstreamRequestAt));
     if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
@@ -308,7 +321,9 @@ function withNominatimRateLimit(url) {
     const timeout = setTimeout(() => controller.abort(), 12_000);
     try {
       const response = await fetch(url, {
+        ...options,
         headers: {
+          ...options.headers,
           Accept: "application/json",
           "User-Agent": USER_AGENT,
         },
@@ -344,56 +359,83 @@ function distanceKm(start, end) {
   return 6371 * 2 * Math.atan2(Math.sqrt(arc), Math.sqrt(1 - arc));
 }
 
-function nearbyUrl(location, radiusMeters, kind) {
-  const latDelta = radiusMeters / 1000 / 111.32;
-  const lonDelta = latDelta / Math.max(Math.cos(location.lat * Math.PI / 180), 0.1);
-  const params = new URLSearchParams({
-    amenity: kind,
-    format: "jsonv2",
-    addressdetails: "1",
-    extratags: "1",
-    countrycodes: "in",
-    limit: "50",
-    bounded: "1",
-    viewbox: [
-      location.lon - lonDelta,
-      location.lat + latDelta,
-      location.lon + lonDelta,
-      location.lat - latDelta,
-    ].join(","),
-  });
-  const providerUrl = new URL(PUBLIC_NOMINATIM);
-  providerUrl.search = params.toString();
-  return providerUrl.toString();
-}
-
-function mapPlace(result, location, kind) {
-  const coords = { lat: Number(result.lat), lon: Number(result.lon) };
-  const address = result.address || {};
-  const extra = result.extratags || {};
-  const street = [address.house_number, address.road].filter(Boolean).join(" ");
-  const area = address.neighbourhood || address.suburb || address.quarter || "";
-  const city = address.city || address.town || address.village || address.county || "";
-  const fullAddress = [street, area, city, address.postcode].filter(Boolean).join(", ");
-  return {
-    id: `${result.osm_type || "place"}/${result.osm_id || `${coords.lat},${coords.lon}`}`,
-    name: boundedText(result.name || result.display_name?.split(",")[0] || "", 180),
-    address: boundedText(fullAddress || result.display_name || "", 300),
-    phone: boundedText(extra.phone || extra["contact:phone"] || "", 60),
-    lat: coords.lat,
-    lon: coords.lon,
-    distanceKm: distanceKm(location, coords),
-    kind,
-    sourceUrl: result.osm_type && result.osm_id
-      ? `https://www.openstreetmap.org/${result.osm_type}/${result.osm_id}`
-      : "https://www.openstreetmap.org/",
-  };
-}
-
 function isPoliceStation(place) {
   const stationName = /\b(?:police station|police post|police chowki|police outpost|police thana|thana|kotwali|p\.?s\.?)\b|थाना|चौकी|कोतवाली/i.test(place.name);
   const notStation = /\b(?:transit camp|headquarters|residential complex|assistance booth|control room)\b/i.test(place.name);
   return stationName && !notStation;
+}
+
+function overpassQuery(location, radiusMeters, kind) {
+  const placeTypes = kind === "hospital"
+    ? ["amenity", "healthcare"].map((tag) => {
+      const statements = ["node", "way", "relation"].map((element) => {
+        return `${element}["${tag}"="hospital"](around:${radiusMeters},${location.lat},${location.lon});`;
+      });
+      return statements.join("");
+    })
+    : ["node", "way", "relation"].map((element) => {
+      return `${element}["amenity"="police"](around:${radiusMeters},${location.lat},${location.lon});`;
+    });
+  return `[out:json][timeout:20];(${placeTypes.join("")});out center tags;`;
+}
+
+function mapOverpassPlace(element, location, kind) {
+  const tags = element.tags || {};
+  const coords = element.center || element;
+  const lat = Number(coords.lat);
+  const lon = Number(coords.lon);
+  const address = tags["addr:full"] || [
+    tags["addr:street"],
+    tags["addr:suburb"],
+    tags["addr:city"] || tags["addr:town"] || tags["addr:village"],
+  ].filter(Boolean).join(", ");
+  return {
+    id: `${element.type}/${element.id}`,
+    name: boundedText(tags.name || "", 180),
+    address: boundedText(address || "Address not listed", 300),
+    phone: boundedText(tags["contact:phone"] || tags.phone || tags["contact:mobile"] || tags.mobile || "", 60),
+    lat,
+    lon,
+    distanceKm: distanceKm(location, { lat, lon }),
+    kind,
+    sourceUrl: `https://www.openstreetmap.org/${element.type}/${element.id}`,
+  };
+}
+
+async function fetchNearbyFromOverpass(location, radiusMeters, kind) {
+  const body = new URLSearchParams({ data: overpassQuery(location, radiusMeters, kind) }).toString();
+  let lastError;
+
+  for (const endpoint of OVERPASS_URLS) {
+    try {
+      const results = await withMapProviderRateLimit(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
+        body,
+      });
+      if (!Array.isArray(results.elements)) {
+        throw new MapProviderError("The map provider returned invalid nearby-place data.");
+      }
+
+      const deduplicated = new Map();
+      results.elements.forEach((element) => {
+        const place = mapOverpassPlace(element, location, kind);
+        if (!Number.isFinite(place.lat) || !Number.isFinite(place.lon) || place.distanceKm > radiusMeters / 1000) return;
+        if (!place.name || (kind === "police" && !isPoliceStation(place))) return;
+        deduplicated.set(place.id, place);
+      });
+      return [...deduplicated.values()].sort((first, second) => first.distanceKm - second.distanceKm);
+    } catch (error) {
+      lastError = error;
+      console.warn(`[map] Overpass endpoint unavailable; trying next endpoint: ${error.message}`);
+    }
+  }
+
+  if (lastError instanceof MapProviderError) throw lastError;
+  if (lastError?.name === "AbortError") {
+    throw new MapProviderError("All nearby-place services timed out. Please try again later.", 504);
+  }
+  throw new MapProviderError("All nearby-place services are temporarily unavailable. Please try again later.");
 }
 
 async function getNearbyPlaces(location, radiusMeters, kind) {
@@ -401,18 +443,88 @@ async function getNearbyPlaces(location, radiusMeters, kind) {
   const cachedResults = cached(key);
   if (cachedResults) return cachedResults;
 
-  const results = await withNominatimRateLimit(nearbyUrl(location, radiusMeters, kind));
-  if (!Array.isArray(results)) throw new Error("Map provider returned invalid results.");
-  const deduplicated = new Map();
-  results.forEach((result) => {
-    const place = mapPlace(result, location, kind);
-    if (!Number.isFinite(place.lat) || !Number.isFinite(place.lon) || place.distanceKm > radiusMeters / 1000) return;
-    if (!place.name || (kind === "police" && !isPoliceStation(place))) return;
-    deduplicated.set(place.id, place);
-  });
-  const places = [...deduplicated.values()].sort((first, second) => first.distanceKm - second.distanceKm);
+  const places = await fetchNearbyFromOverpass(location, radiusMeters, kind);
   cache(key, places);
   return places;
+}
+
+async function searchPhoton(query) {
+  const providerUrl = new URL(PHOTON_URL);
+  providerUrl.search = new URLSearchParams({ q: query, limit: "5", lang: "en" }).toString();
+  const payload = await withMapProviderRateLimit(providerUrl.toString());
+  if (!Array.isArray(payload.features)) {
+    throw new MapProviderError("The alternate place-search service returned invalid data.");
+  }
+  return payload.features.flatMap((feature) => {
+    const coordinates = feature.geometry?.coordinates;
+    if (!Array.isArray(coordinates) || coordinates.length < 2) return [];
+    const properties = feature.properties || {};
+    const countryCode = String(properties.countrycode || "").toLowerCase();
+    if (countryCode && countryCode !== "in") return [];
+    const displayName = [
+      properties.name,
+      properties.street,
+      properties.city || properties.town || properties.village,
+      properties.state,
+      properties.postcode,
+      properties.country,
+    ].filter(Boolean).join(", ");
+    const lat = Number(coordinates[1]);
+    const lon = Number(coordinates[0]);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return [];
+    return [{
+      lat,
+      lon,
+      displayName: boundedText(displayName, 300),
+      address: {
+        neighbourhood: properties.district,
+        city: properties.city || properties.town || properties.village,
+        state: properties.state,
+        postcode: properties.postcode,
+      },
+    }];
+  }).slice(0, 1);
+}
+
+async function searchNominatim(query) {
+  const providerUrl = new URL(PUBLIC_NOMINATIM);
+  providerUrl.search = new URLSearchParams({
+    q: query,
+    format: "jsonv2",
+    addressdetails: "1",
+    countrycodes: "in",
+    limit: "1",
+  }).toString();
+  const results = await withMapProviderRateLimit(providerUrl.toString());
+  if (!Array.isArray(results)) {
+    throw new MapProviderError("The backup place-search service returned invalid data.");
+  }
+  return results.slice(0, 1).map((result) => ({
+    lat: Number(result.lat),
+    lon: Number(result.lon),
+    displayName: boundedText(result.display_name, 300),
+    address: result.address || {},
+  }));
+}
+
+async function searchArea(query) {
+  const key = `geocode:${query.toLocaleLowerCase("en")}`;
+  const cachedResults = cached(key);
+  if (cachedResults) return cachedResults;
+
+  try {
+    const photonResults = await searchPhoton(query);
+    if (photonResults.length) {
+      cache(key, photonResults, 60 * 60 * 1000);
+      return photonResults;
+    }
+  } catch (error) {
+    console.warn(`[map] Photon unavailable; trying Nominatim: ${error.message}`);
+  }
+
+  const nominatimResults = await searchNominatim(query);
+  cache(key, nominatimResults, 60 * 60 * 1000);
+  return nominatimResults;
 }
 
 async function readJsonBody(request) {
@@ -441,7 +553,7 @@ function isAuthorizedAdmin(request) {
 
 async function handleApi(request, response, url) {
   if (request.method === "GET" && url.pathname === "/api/health") {
-    return sendJson(response, 200, { status: "ok", database: "sqlite", mapProvider: "OpenStreetMap Nominatim" });
+    return sendJson(response, 200, { status: "ok", database: "sqlite", mapProvider: "OpenStreetMap Overpass and Photon" });
   }
 
   if (request.method === "GET" && url.pathname === "/api/helplines") {
@@ -464,28 +576,7 @@ async function handleApi(request, response, url) {
   if (request.method === "GET" && url.pathname === "/api/geocode") {
     const query = boundedText(url.searchParams.get("q"), 120);
     if (query.length < 2) return sendError(response, 400, "Enter at least two characters to search for a place.");
-    const key = `geocode:${query.toLocaleLowerCase("en")}`;
-    const cachedResults = cached(key);
-    if (cachedResults) return sendJson(response, 200, { results: cachedResults });
-
-    const params = new URLSearchParams({
-      q: query,
-      format: "jsonv2",
-      addressdetails: "1",
-      countrycodes: "in",
-      limit: "1",
-    });
-    const providerUrl = new URL(PUBLIC_NOMINATIM);
-    providerUrl.search = params.toString();
-    const providerResults = await withNominatimRateLimit(providerUrl.toString());
-    if (!Array.isArray(providerResults)) throw new Error("Place search provider returned invalid results.");
-    const results = providerResults.slice(0, 1).map((result) => ({
-      lat: Number(result.lat),
-      lon: Number(result.lon),
-      displayName: boundedText(result.display_name, 300),
-      address: result.address || {},
-    }));
-    cache(key, results, 60 * 60 * 1000);
+    const results = await searchArea(query);
     return sendJson(response, 200, { results });
   }
 
